@@ -1,0 +1,13 @@
+{
+  "name": "now-running",
+  "owner": {
+    "name": "luiscactus"
+  },
+  "description": "Live view of what Claude Code is running now and in the background",
+  "plugins": [
+    {
+      "name": "now-running",
+      "source": "./"
+    }
+  ]
+}
