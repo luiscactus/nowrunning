@@ -29,6 +29,12 @@ const tick = atom({ plugin: 'now-running', key: 'tick' } as const, 0)
 
 type Seg = { t: string; c?: string; b?: boolean; dim?: boolean }
 
+/** The symbols drawn; Windows' default console font lacks some, so it gets plainer ones. */
+type Glyphs = { run: string; bg: string; ok: string; bad: string; sub: string }
+const FANCY: Glyphs = { run: '●', bg: '◆', ok: '✓', bad: '✗', sub: '↳ ' }
+const PLAIN: Glyphs = { run: '●', bg: '♦', ok: '√', bad: '×', sub: '└ ' }
+let g: Glyphs = FANCY
+
 function clip(text: string, max: number): string {
   const one = text.replace(/\s+/g, ' ').trim()
 
@@ -174,8 +180,8 @@ function nowLine(now: number, live: Running[], t: Turn | null): Seg[] | null {
     const more = live.length > 1 ? `  +${live.length - 1} more` : ''
 
     return [
-      { t: '● RUNNING ', c: BLUE, b: true },
-      { t: `${first.isSub ? '↳ ' : ''}${first.tool}`, b: true },
+      { t: `${g.run} RUNNING `, c: BLUE, b: true },
+      { t: `${first.isSub ? g.sub : ''}${first.tool}`, b: true },
       { t: ` ${secs(now - first.startedAt)}`, c: BLUE },
       { t: first.label ? ` · ${first.label}` : '' },
       { t: more, dim: true },
@@ -183,7 +189,7 @@ function nowLine(now: number, live: Running[], t: Turn | null): Seg[] | null {
   }
   if (t && t.endedAt === null) {
     return [
-      { t: '● THINKING ', c: BLUE, b: true },
+      { t: `${g.run} THINKING `, c: BLUE, b: true },
       { t: `${secs(now - t.startedAt)} into the turn · ${t.tools} tools done` },
       { t: t.errors ? ` · ${t.errors} failed` : '', c: RED },
     ]
@@ -193,8 +199,8 @@ function nowLine(now: number, live: Running[], t: Turn | null): Seg[] | null {
 
     return [
       isOk
-        ? { t: '✓ DONE ', c: GREEN, b: true }
-        : { t: `✗ ${(t.outcome ?? 'ended').toUpperCase()} `, c: RED, b: true },
+        ? { t: `${g.ok} DONE `, c: GREEN, b: true }
+        : { t: `${g.bad} ${(t.outcome ?? 'ended').toUpperCase()} `, c: RED, b: true },
       { t: `in ${secs(t.endedAt - t.startedAt)} · ${t.tools} tools` },
       { t: t.errors ? ` · ${t.errors} failed` : '', c: RED },
     ]
@@ -208,7 +214,7 @@ function bgLine(now: number, tasks: Bg[]): Seg[] | null {
   const live = tasks.filter(one => one.status === 'running')
 
   if (live.length > 0) {
-    const segs: Seg[] = [{ t: `◆ BACKGROUND ${live.length} `, c: YELLOW, b: true }]
+    const segs: Seg[] = [{ t: `${g.bg} BACKGROUND ${live.length} `, c: YELLOW, b: true }]
     live.forEach((one, i) => {
       segs.push({ t: i === 0 ? '' : '  ·  ', dim: true })
       segs.push({ t: `${one.kind} `, c: YELLOW })
@@ -225,7 +231,7 @@ function bgLine(now: number, tasks: Bg[]): Seg[] | null {
 
     return [
       {
-        t: isOk ? '✓ BACKGROUND DONE ' : `✗ BACKGROUND ${last.status.toUpperCase()} `,
+        t: isOk ? `${g.ok} BACKGROUND DONE ` : `${g.bad} BACKGROUND ${last.status.toUpperCase()} `,
         c: isOk ? GREEN : RED,
         b: true,
       },
@@ -237,12 +243,65 @@ function bgLine(now: number, tasks: Bg[]): Seg[] | null {
   return null
 }
 
+/** The Now pane as plain text, for where no pane can be placed (Remote Control). */
+async function snapshot($: EngineInterface): Promise<string> {
+  const now = await $.clock.now()
+  const live = await read($, running)
+  const done = await read($, recent)
+  const t = await read($, turn)
+  const tasks = await read($, bg)
+  const liveBg = tasks.filter(one => one.status === 'running')
+  const endedBg = tasks.filter(one => one.status !== 'running').slice(-5).reverse()
+  const failed = (n: number) => (n ? ` · 🔴 ${n} failed` : '')
+  const lines: string[] = []
+
+  lines.push('This turn')
+  if (!t) {
+    lines.push('  No turn yet.')
+  } else if (t.endedAt === null) {
+    lines.push(`  🔵 Working for ${secs(now - t.startedAt)} · ${t.tools} tools done${failed(t.errors)}`)
+  } else if (t.outcome === 'answer') {
+    lines.push(`  🟢 Finished in ${secs(t.endedAt - t.startedAt)} · ${t.tools} tools${failed(t.errors)}`)
+  } else {
+    lines.push(`  🔴 Ended (${t.outcome ?? 'unknown'}) after ${secs(t.endedAt - t.startedAt)} · ${t.tools} tools${failed(t.errors)}`)
+  }
+
+  lines.push('', 'Running now')
+  if (live.length === 0) lines.push('  Nothing running.')
+  for (const call of live) {
+    lines.push(`  🔵 ${call.isSub ? g.sub : ''}${call.tool} ${secs(now - call.startedAt)}${call.label ? ` · ${call.label}` : ''}`)
+  }
+
+  lines.push('', `Background${liveBg.length ? ` (${liveBg.length} running)` : ''}`)
+  if (liveBg.length === 0 && endedBg.length === 0) lines.push('  Nothing in the background.')
+  for (const one of liveBg) {
+    lines.push(`  🟡 ${one.kind} ${one.label} · running ${secs(now - one.startedAt)}`)
+  }
+  for (const one of endedBg) {
+    const isOk = one.status === 'completed'
+    lines.push(`  ${isOk ? '🟢' : '🔴'} ${one.kind} ${one.label} · ${one.status} after ${secs((one.endedAt ?? now) - one.startedAt)}`)
+  }
+
+  lines.push('', 'Recent')
+  if (done.length === 0) lines.push('  No tool calls yet.')
+  for (const call of done.slice(-10).reverse()) {
+    lines.push(`  ${call.isOk ? g.ok : g.bad} ${call.isSub ? g.sub : ''}${call.tool} ${secs(call.ms)}${call.label ? ` · ${call.label}` : ''}`)
+  }
+
+  return lines.join('\n')
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'now',
-      description: 'Open the Now pane: what is running, what runs in the background, how the turn stands',
+      description: 'Show what is running, the background tasks and how the turn stands (pane, or text with `/now text`)',
     })
+    try {
+      g = (await $.session.info()).platform === 'windows' ? PLAIN : FANCY
+    } catch {
+      g = FANCY
+    }
     void $.ui.open({ id: PANE, title: TITLE })
     // A reload leaves stale foreground rows behind; background tasks run on.
     await update($, running, () => [])
@@ -252,10 +311,15 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('command.run', { command: 'now' }, async $ => {
-    const opened = await $.ui.open({ id: PANE, title: TITLE })
+  // `/now` opens the pane; where none can be placed (Remote Control), or with
+  // `/now text`, it answers with the same content as plain text instead.
+  on('command.run', { command: 'now' }, async ($, e) => {
+    if (e.args.trim().toLowerCase() !== 'text') {
+      const opened = await $.ui.open({ id: PANE, title: TITLE })
+      if (opened.isPlaced) return { text: 'Now pane opened.' }
+    }
 
-    return { text: opened.isPlaced ? 'Now pane opened.' : 'Now pane could not be placed here.' }
+    return { text: await snapshot($) }
   })
 
   on('turn.start', async ($, e, next) => {
@@ -401,13 +465,13 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         <Text>
-          <Text color={BLUE}>● running</Text>
+          <Text color={BLUE}>{g.run} running</Text>
           <Text>{'  '}</Text>
-          <Text color={YELLOW}>◆ background</Text>
+          <Text color={YELLOW}>{g.bg} background</Text>
           <Text>{'  '}</Text>
-          <Text color={GREEN}>✓ done</Text>
+          <Text color={GREEN}>{g.ok} done</Text>
           <Text>{'  '}</Text>
-          <Text color={RED}>✗ failed</Text>
+          <Text color={RED}>{g.bad} failed</Text>
         </Text>
 
         <Text> </Text>
@@ -431,9 +495,9 @@ export const register: Register = on => {
         {live.length === 0 && <Text dimColor>Nothing running.</Text>}
         {live.map(call => (
           <Text>
-            <Text color={BLUE}>● </Text>
+            <Text color={BLUE}>{g.run} </Text>
             <Text bold>
-              {call.isSub ? '↳ ' : ''}
+              {call.isSub ? g.sub : ''}
               {call.tool}
             </Text>
             <Text color={BLUE}> {secs(now - call.startedAt)}</Text>
@@ -450,7 +514,7 @@ export const register: Register = on => {
         )}
         {liveBg.map(one => (
           <Text>
-            <Text color={YELLOW}>◆ {one.kind} </Text>
+            <Text color={YELLOW}>{g.bg} {one.kind} </Text>
             <Text>{one.label} </Text>
             <Text color={YELLOW}>{secs(now - one.startedAt)}</Text>
           </Text>
@@ -458,7 +522,7 @@ export const register: Register = on => {
         {endedBg.map(one => (
           <Text>
             <Text color={one.status === 'completed' ? GREEN : RED}>
-              {one.status === 'completed' ? '✓' : '✗'} {one.kind}{' '}
+              {one.status === 'completed' ? g.ok : g.bad} {one.kind}{' '}
             </Text>
             <Text dimColor>
               {one.label} · {one.status} after {secs((one.endedAt ?? now) - one.startedAt)}
@@ -474,9 +538,9 @@ export const register: Register = on => {
           .reverse()
           .map(call => (
             <Text>
-              <Text color={call.isOk ? GREEN : RED}>{call.isOk ? '✓ ' : '✗ '}</Text>
+              <Text color={call.isOk ? GREEN : RED}>{call.isOk ? `${g.ok} ` : `${g.bad} `}</Text>
               <Text color={call.isOk ? undefined : RED}>
-                {call.isSub ? '↳ ' : ''}
+                {call.isSub ? g.sub : ''}
                 {call.tool}
               </Text>
               <Text dimColor>

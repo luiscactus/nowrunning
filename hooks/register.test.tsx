@@ -29,15 +29,18 @@ const BAND = {
   },
 } as const
 
-function engine(on: any) {
+function engine(on: any, opts: { isPlaced?: boolean; platform?: string } = {}) {
   let t = 1_000_000
   on('clock.now', () => ({ value: (t += 1000) }))
   on('clock.every', () => ({ value: undefined }))
   on('ui.status', () => ({ value: undefined }))
   on('command.register', () => ({ value: { command: 'now' } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.open', () => ({
+    value: opts.isPlaced === false ? { isPlaced: false, reason: 'no surface here places panes' } : { isPlaced: true },
+  }))
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   on('turn.start', (_: unknown, e: any) => ({ turnId: e.turnId }))
+  on('session.info', () => ({ value: { transcriptPath: '', platform: opts.platform ?? 'linux' } }))
 }
 
 test('a finished tool call shows under Recent with its label', async ($, on) => {
@@ -103,4 +106,50 @@ test('an empty session draws no band and says so in the pane', async ($, on) => 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await ui.find({ type: 'Text', text: /No turn yet/ }))?.text).toBe('No turn yet.')
   await ui.unmount()
+})
+
+test('where no pane can be placed, /now answers with the same content as text', async ($, on) => {
+  engine(on, { isPlaced: false })
+  on('tool.call', (_: unknown, e: any) =>
+    e.tool === 'Bash' && e.run_in_background
+      ? { result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b7' } }
+      : { result: {} },
+  )
+
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  await $.tool.call({ tool: 'Bash', command: 'npm test' })
+  await $.tool.call({ tool: 'Bash', command: 'npm run dev', run_in_background: true })
+
+  const out = await $.command.run({ command: 'now', args: '' } as any)
+  const text = (out as { text: string }).text
+  expect(text).toContain('This turn')
+  expect(text).toMatch(/🔵 Working for \d+s · 2 tools done/)
+  expect(text).toMatch(/🟡 shell npm run dev · running \d+s/)
+  expect(text).toMatch(/✓ Bash \d+s · npm test/)
+  expect(text).not.toContain('could not be placed')
+})
+
+test('/now text answers with text even where the pane can be placed', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const out = await $.command.run({ command: 'now', args: 'text' } as any)
+  expect((out as { text: string }).text).toContain('Nothing running.')
+  const opened = await $.command.run({ command: 'now', args: '' } as any)
+  expect((opened as { text: string }).text).toBe('Now pane opened.')
+})
+
+test('on Windows the line uses symbols the default console font has', async ($, on) => {
+  engine(on, { platform: 'windows' })
+  on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b9' } }))
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  await $.tool.call({ tool: 'Bash', command: 'npm run dev', run_in_background: true })
+
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  const row = (await band.find({ type: 'Text', text: /BACKGROUND 1/ }))?.text ?? ''
+  expect(row).toContain('♦ BACKGROUND 1')
+  expect(row).not.toContain('◆')
+  await band.unmount()
 })
