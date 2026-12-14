@@ -243,6 +243,52 @@ function bgLine(now: number, tasks: Bg[]): Seg[] | null {
   return null
 }
 
+/**
+ * True in a Remote Control session: no terminal draws it, it is not a cloud
+ * session, and the Now pane is open but no surface placed it. Anything that
+ * cannot be read counts as not remote, so other sessions stay as they are.
+ */
+async function isRemoteControl($: EngineInterface): Promise<boolean> {
+  try {
+    if ((await $.session.surfaces()).includes('terminal')) return false
+    if ((await $.session.info()).isHosted === true) return false
+    const pane = (await $.ui.panes()).find(one => one.id === PANE)
+
+    return pane !== undefined && !pane.isPlaced
+  } catch {
+    return false
+  }
+}
+
+/** One line under each answer, for Remote Control: how the turn ended and what runs on. */
+async function summaryLine($: EngineInterface): Promise<string | null> {
+  const now = await $.clock.now()
+  const t = await read($, turn)
+  if (!t || t.endedAt === null) return null
+
+  const tasks = await read($, bg)
+  const live = tasks.filter(one => one.status === 'running')
+  const ended = tasks.filter(one => one.endedAt !== null && one.endedAt >= t.startedAt)
+  const parts: string[] = []
+
+  parts.push(
+    t.outcome === 'answer'
+      ? `🟢 done in ${secs(t.endedAt - t.startedAt)} · ${t.tools} tools`
+      : `🔴 ${t.outcome ?? 'ended'} after ${secs(t.endedAt - t.startedAt)} · ${t.tools} tools`,
+  )
+  if (t.errors > 0) parts.push(`🔴 ${t.errors} failed`)
+  if (live.length > 0) {
+    parts.push(
+      `🟡 ${live.length} in background: ${live.map(one => `${one.kind} ${clip(one.label, 40)} ${secs(now - one.startedAt)}`).join(', ')}`,
+    )
+  }
+  for (const one of ended) {
+    parts.push(`${one.status === 'completed' ? '🟢' : '🔴'} background ${one.kind} ${clip(one.label, 40)} ${one.status}`)
+  }
+
+  return parts.join(' · ')
+}
+
 /** The Now pane as plain text, for where no pane can be placed (Remote Control). */
 async function snapshot($: EngineInterface): Promise<string> {
   const now = await $.clock.now()
@@ -346,7 +392,19 @@ export const register: Register = on => {
     }
     await refresh($)
 
-    return next(e)
+    const res = await next(e)
+
+    // Remote Control draws no live line: put a summary under the answer instead.
+    if (e.agentId === undefined && (await isRemoteControl($))) {
+      const line = await summaryLine($)
+      if (line) {
+        const isOwn = res.text !== e.answer && res.text.trim() !== ''
+
+        return { ...res, text: isOwn ? `${res.text}\n${line}` : line }
+      }
+    }
+
+    return res
   })
 
   on('tool.call', async ($, e, next) => {

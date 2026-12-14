@@ -18,8 +18,14 @@ Colors: 🔵 blue = running now · 🟡 yellow = in the background · 🟢 green
 | Status line | Yes | Not checked | No: the app doesn't show it |
 | `/now` | Opens the pane | Opens the pane | Prints the same content as text |
 | `/now text` | Prints as text | Prints as text | Prints as text |
+| Summary line under each answer | No (the live line covers it) | No | Yes |
 
-**Remote Control has no live view.** In a Remote Control session the Claude app (phone, browser or desktop) doesn't draw a mod's line above the prompt, its panes or its status line, so nothing from this mod updates there by itself (checked with Claude Code 2.1.339). The mod still keeps track of everything in the background. Type `/now` whenever you want to see where things stand: it answers in the chat with this turn, what is running now, the background tasks with their timers, and the recent tool calls with ✓ / ✗ and how long each took. That may change when the app adds support for mods.
+**Remote Control has no live view.** In a Remote Control session the Claude app (phone, browser or desktop) doesn't draw a mod's line above the prompt, its panes or its status line, so nothing from this mod updates there by itself. Cloud sessions on claude.ai do draw them. The mod still keeps track of everything in the background, and in Remote Control it gives you two things instead:
+
+- **A summary line under each of Claude's answers**, for example `🟢 done in 1m02s · 9 tools · 🔴 1 failed · 🟡 1 in background: shell npm run dev 3m10s`. Terminal, desktop app and cloud sessions don't get it.
+- **`/now`**, whenever you want to see where things stand: it answers in the chat with this turn, what is running now, the background tasks with their timers, and the recent tool calls with ✓ / ✗ and how long each took.
+
+That may change when the app adds support for mods.
 
 ## Windows
 

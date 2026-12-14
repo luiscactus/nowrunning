@@ -29,7 +29,10 @@ const BAND = {
   },
 } as const
 
-function engine(on: any, opts: { isPlaced?: boolean; platform?: string } = {}) {
+function engine(
+  on: any,
+  opts: { isPlaced?: boolean; platform?: string; surfaces?: string[]; isHosted?: boolean } = {},
+) {
   let t = 1_000_000
   on('clock.now', () => ({ value: (t += 1000) }))
   on('clock.every', () => ({ value: undefined }))
@@ -40,7 +43,14 @@ function engine(on: any, opts: { isPlaced?: boolean; platform?: string } = {}) {
   }))
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   on('turn.start', (_: unknown, e: any) => ({ turnId: e.turnId }))
-  on('session.info', () => ({ value: { transcriptPath: '', platform: opts.platform ?? 'linux' } }))
+  on('session.info', () => ({
+    value: { transcriptPath: '', platform: opts.platform ?? 'linux', isHosted: opts.isHosted ?? false },
+  }))
+  on('session.surfaces', () => ({ value: opts.surfaces ?? ['terminal'] }))
+  on('ui.panes', () => ({
+    value: [{ id: 'now-running', title: 'Now', isShown: true, isFocused: false, isPlaced: opts.isPlaced !== false }],
+  }))
+  on('turn.complete', (_: unknown, e: any) => ({ text: e.answer }))
 }
 
 test('a finished tool call shows under Recent with its label', async ($, on) => {
@@ -152,4 +162,42 @@ test('on Windows the line uses symbols the default console font has', async ($, 
   expect(row).toContain('♦ BACKGROUND 1')
   expect(row).not.toContain('◆')
   await band.unmount()
+})
+
+async function oneTurn($: any) {
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  await $.tool.call({ tool: 'Bash', command: 'npm test' })
+  await $.tool.call({ tool: 'Bash', command: 'npm run dev', run_in_background: true })
+
+  return $.turn.complete({ answer: 'All good.', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
+}
+
+function bash(on: any) {
+  on('tool.call', (_: unknown, e: any) =>
+    e.run_in_background
+      ? { result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b5' } }
+      : { result: {} },
+  )
+}
+
+test('in Remote Control a summary line shows under each answer', async ($, on) => {
+  engine(on, { isPlaced: false, surfaces: [] })
+  bash(on)
+  const res = (await oneTurn($)) as { text: string }
+  expect(res.text).toMatch(/^🟢 done in \d+s · 2 tools · 🟡 1 in background: shell npm run dev \d+s$/)
+})
+
+test('a terminal session gets no summary line', async ($, on) => {
+  engine(on, { isPlaced: false, surfaces: ['terminal'] })
+  bash(on)
+  const res = (await oneTurn($)) as { text: string }
+  expect(res.text).toBe('All good.')
+})
+
+test('a cloud session gets no summary line', async ($, on) => {
+  engine(on, { isPlaced: false, surfaces: [], isHosted: true })
+  bash(on)
+  const res = (await oneTurn($)) as { text: string }
+  expect(res.text).toBe('All good.')
 })

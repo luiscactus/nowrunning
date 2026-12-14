@@ -1,6 +1,6 @@
 {
   "name": "now-running",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A live 'Now' pane and status line showing what Claude is running, for how long, and how the turn stands",
   "types": "./types/index.d.ts",
   "author": {
